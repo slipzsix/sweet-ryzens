@@ -727,9 +727,7 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	if (need_resched())
 		return idx;
 
-	cpuidle_set_idle_cpu(dev->cpu);
 	wfi();
-	cpuidle_clear_idle_cpu(dev->cpu);
 
 	return idx;
 }
