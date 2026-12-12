@@ -122,6 +122,7 @@ A [**STRIX**](https://github.com/fiqri19102002/android_kernel_xiaomi_sweet/tree/
 | **LEGACY** | if not booted with MIUI variant | Included |
 | **AOSP** | for AOSP Roms | Included |
 | **AOSP NSU** | Non-SU/Non-KSU variant | Not Included |
+| **MIUI NSU** | MIUI or HyperOS, Non-SU/Non-KSU variant | Not Included |
 
 ## 🧩 Managers Support
 | Manager | Version | Code | Spoof |

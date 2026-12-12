@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [MIUI, LEGACY, AOSP, AOSP-NSU]
+        variant: [MIUI, LEGACY, AOSP, AOSP-NSU, MIUI-NSU]
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
@@ -93,6 +93,14 @@ jobs:
             git fetch --no-tags --depth=2 origin 5144980e230b6017f92894e54d716fad55bf8368
             git revert --no-edit 5144980e230b6017f92894e54d716fad55bf8368
 
+    - name: 📂 Apply patch for MIUI-NSU variant
+      if: matrix.variant == 'MIUI-NSU'
+      run: |
+            git config --global user.name "GitHub Actions Bot"
+            git config --global user.email "actions@github.com"
+            git fetch --no-tags --depth=2 origin 5144980e230b6017f92894e54d716fad55bf8368
+            git revert --no-edit 5144980e230b6017f92894e54d716fad55bf8368
+
     - name: ♻️ Set Build Filename Prefix
       run: |
             if [ "${{ matrix.variant }}" == "MIUI" ]; then
@@ -101,12 +109,14 @@ jobs:
               echo "PREFIX=AOSP" >> $GITHUB_ENV
             elif [ "${{ matrix.variant }}" == "AOSP-NSU" ]; then
               echo "PREFIX=AOSP-NSU" >> $GITHUB_ENV
+            elif [ "${{ matrix.variant }}" == "MIUI-NSU" ]; then
+              echo "PREFIX=MIUI-NSU" >> $GITHUB_ENV
             else
               echo "PREFIX=LEGACY" >> $GITHUB_ENV
             fi
 
     - name: 🖥️ MIUI Dimension
-      if: matrix.variant == 'MIUI' || matrix.variant == 'LEGACY'
+      if: matrix.variant == 'MIUI' || matrix.variant == 'LEGACY' || matrix.variant == 'MIUI-NSU'
       run: |
             sed -i 's/qcom,mdss-pan-physical-width-dimension = <69>;$/qcom,mdss-pan-physical-width-dimension = <695>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
             sed -i 's/qcom,mdss-pan-physical-height-dimension = <154>;$/qcom,mdss-pan-physical-height-dimension = <1546>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
@@ -226,7 +236,7 @@ jobs:
         # Staging is stamped with the build time itself (Staging-23112026-1200),
         # so every build gets its own folder without keeping a counter.
         STAMP=''
-        SRC=$(ls dist/SUperRyzeNS-MIUI-*.zip 2>/dev/null | head -1 || true)
+        SRC=$(ls dist/SUperRyzeNS-MIUI-[0-9]*.zip 2>/dev/null | head -1 || true)
         [ -n "$SRC" ] || SRC=$(ls dist/*.zip 2>/dev/null | head -1 || true)
         if [ -n "$SRC" ]; then
           STAMP=$(basename "$SRC" .zip | sed -nE 's/.*-([0-9]{8})-([0-9]{4})$/\1-\2/p')
@@ -475,9 +485,11 @@ jobs:
         KB='[]'
         FOUND=0
         BUILD_TIME=''
-        for variant in MIUI LEGACY AOSP AOSP-NSU; do
+        for variant in MIUI MIUI-NSU LEGACY AOSP AOSP-NSU; do
           if [ "$variant" = "AOSP" ]; then
             FILE=$(find dist -maxdepth 1 -type f -name 'SUperRyzeNS-AOSP-*.zip' ! -name '*-AOSP-NSU-*' | head -1)
+          elif [ "$variant" = "MIUI" ]; then
+            FILE=$(find dist -maxdepth 1 -type f -name 'SUperRyzeNS-MIUI-*.zip' ! -name '*-MIUI-NSU-*' | head -1)
           else
             FILE=$(find dist -maxdepth 1 -type f -name "SUperRyzeNS-${variant}-*.zip" | head -1)
           fi
