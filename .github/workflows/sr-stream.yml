@@ -1,6 +1,16 @@
 name: sr-stream
+
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "Staging -> zips on GitLab | Release -> changelog + zips on GitHub Releases"
+        type: choice
+        options:
+          - Staging
+          - Release
+        default: Staging
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -8,13 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [MIUI, LEGACY, AOSP, AOSP-NSU]
+        variant: [MIUI, LEGACY, AOSP, AOSP-NSU, MIUI-NSU]
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
       with:
           fetch-depth: 1
-      
+
     - name: 💽 Free Disk Space
       run: |
             echo "Disk before cleanup:"
@@ -29,18 +39,34 @@ jobs:
             sudo apt-get clean
             echo "Disk after cleanup:"
             df -h /
-      
+
     - name: 🕚 Prepare timezone 
       run: |
             echo "BUILD_TIME=$(TZ=Asia/Jakarta date "+%d%m%Y-%H%M")" >> $GITHUB_ENV
             sudo rm /etc/localtime
             sudo ln -s /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
-        
+
     - name: ♻️ Install Dependencies
       run: |
-            sudo apt update -y
-            sudo apt install -y bc cpio flex bison git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev libxml2
-        
+            set -euo pipefail
+
+            # The hosted runner image ships packages.microsoft.com (dotnet /
+            # Azure CLI) repos that are not needed here. They sometimes answer
+            # 403, which makes `apt update` exit 100 and kills the whole build.
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f \
+              \( -iname '*microsoft*' -o -iname '*azure*' \) -print -delete || true
+
+            # Flaky mirrors can also make apt fail; retry once, then continue
+            # with the package lists that are already present on the runner.
+            if ! sudo apt-get update -y; then
+              echo "::warning::apt update failed, retrying in 10s"
+              sleep 10
+              sudo apt-get update -y \
+                || echo "::warning::apt update still failing, using existing package lists"
+            fi
+
+            sudo apt-get install -y bc cpio flex bison git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev libxml2
+
     - name: ♻️ Cloning Toolchains 
       run: |
             set -e
@@ -57,7 +83,7 @@ jobs:
             echo "PATH=$(pwd)/clang/bin:$PATH" >> $GITHUB_ENV
             echo "GCC64_PATH=$(pwd)/gcc64" >> $GITHUB_ENV
             echo "GCC32_PATH=$(pwd)/gcc32" >> $GITHUB_ENV
-            
+
     - name: 📂 Apply patch for LEGACY variant
       if: matrix.variant == 'LEGACY'
       run: |
@@ -80,27 +106,33 @@ jobs:
       run: |
             git config --global user.name "GitHub Actions Bot"
             git config --global user.email "actions@github.com"
-            git fetch --no-tags --depth=2 origin 3e33e6ce5aad19bba147d7774983b95f0cf20df6
-            git revert --no-edit 3e33e6ce5aad19bba147d7774983b95f0cf20df6
+            git fetch --no-tags --depth=2 origin 529ad4a26396513da059096998c995315f2da5e8
+            git revert --no-edit 529ad4a26396513da059096998c995315f2da5e8
+
+    - name: 📂 Apply patch for MIUI-NSU variant
+      if: matrix.variant == 'MIUI-NSU'
+      run: |
+            git config --global user.name "GitHub Actions Bot"
+            git config --global user.email "actions@github.com"
+            git fetch --no-tags --depth=2 origin 529ad4a26396513da059096998c995315f2da5e8
+            git revert --no-edit 529ad4a26396513da059096998c995315f2da5e8
 
     - name: ♻️ Set Build Filename Prefix
       run: |
             if [ "${{ matrix.variant }}" == "MIUI" ]; then
               echo "PREFIX=MIUI" >> $GITHUB_ENV
-              echo "KERNEL_NAME=SUperRyzeNS [MIUI]" >> $GITHUB_ENV
             elif [ "${{ matrix.variant }}" == "AOSP" ]; then
               echo "PREFIX=AOSP" >> $GITHUB_ENV
-              echo "KERNEL_NAME=SUperRyzeNS [AOSP]" >> $GITHUB_ENV
             elif [ "${{ matrix.variant }}" == "AOSP-NSU" ]; then
               echo "PREFIX=AOSP-NSU" >> $GITHUB_ENV
-              echo "KERNEL_NAME=SUperRyzeNS [AOSP-NSU]" >> $GITHUB_ENV
+            elif [ "${{ matrix.variant }}" == "MIUI-NSU" ]; then
+              echo "PREFIX=MIUI-NSU" >> $GITHUB_ENV
             else
               echo "PREFIX=LEGACY" >> $GITHUB_ENV
-              echo "KERNEL_NAME=SUperRyzeNS [LEGACY]" >> $GITHUB_ENV
             fi
 
     - name: 🖥️ MIUI Dimension
-      if: matrix.variant == 'MIUI' || matrix.variant == 'LEGACY'
+      if: matrix.variant == 'MIUI' || matrix.variant == 'LEGACY' || matrix.variant == 'MIUI-NSU'
       run: |
             sed -i 's/qcom,mdss-pan-physical-width-dimension = <69>;$/qcom,mdss-pan-physical-width-dimension = <695>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
             sed -i 's/qcom,mdss-pan-physical-height-dimension = <154>;$/qcom,mdss-pan-physical-height-dimension = <1546>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
@@ -110,11 +142,11 @@ jobs:
       run: |
             sed -i 's/qcom,mdss-pan-physical-width-dimension = <695>;$/qcom,mdss-pan-physical-width-dimension = <69>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
             sed -i 's/qcom,mdss-pan-physical-height-dimension = <1546>;$/qcom,mdss-pan-physical-height-dimension = <154>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
-            
+
     - name: 🛡️Apply NoMount
       run: |
             curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -s master
-    
+
     - name: ♻️ Build 🦊SUperRyzeNS
       timeout-minutes: 60
       run: |
@@ -130,7 +162,7 @@ jobs:
              CROSS_COMPILE=$GCC64_PATH/bin/aarch64-elf- \
              CROSS_COMPILE_ARM32=$GCC32_PATH/bin/arm-eabi-
            mv out/.config out/sweet_defconfig.txt
-           
+
     - name: 📩 Upload defconfig 
       uses: actions/upload-artifact@v4
       with:
@@ -139,7 +171,7 @@ jobs:
 
     - name: ♻️ Fetch AnyKernel3
       run: |
-           git clone --depth=1 https://github.com/slipzryzens/anykernel3 -b main AnyKernel3  
+           git clone --depth=1 https://github.com/slipzsix/Anykernel3 -b main AnyKernel3  
            cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
            cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo.img
            cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb.img
@@ -152,29 +184,659 @@ jobs:
         name: SUperRyzeNS-${{ env.PREFIX }}-${{ env.BUILD_TIME }}
         path: AnyKernel3/SUperRyzeNS-${{ env.PREFIX }}-${{ env.BUILD_TIME }}.zip
 
-    - name: 💌 Sending to zeNS Telegram Bot
-      if: success()
-      timeout-minutes: 10
+  release:
+    needs: build
+    # Staging may publish the variants that succeeded even if one matrix job
+    # failed. Release requires the full matrix so partial builds never become
+    # a GitHub release.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' && (needs.build.result == 'success' || !contains(github.event.inputs.channel || '', 'elease')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      release_tag: ${{ steps.reserve_gitlab.outputs.release_tag || steps.reserve_gh.outputs.release_tag }}
+      release_url: ${{ steps.reserve_gitlab.outputs.release_url || steps.reserve_gh.outputs.release_url }}
+      staging_upload: ${{ steps.upload_gitlab.outcome }}
+    steps:
+    - name: 🧭 Resolve channel
+      env:
+        INPUT_CHANNEL: ${{ github.event.inputs.channel }}
       run: |
+        set -euo pipefail
+        case "${INPUT_CHANNEL:-}" in
+          Release|release|SR-Release) CH='Release' ;;
+          Staging|staging|SR-Staging|'') CH='Staging' ;;
+          *) echo "Unknown channel '${INPUT_CHANNEL}', using Staging"
+             CH='Staging' ;;
+        esac
+        echo "CHANNEL=${CH}" >> "$GITHUB_ENV"
+        echo "Channel: ${CH}"
 
-        ZIP_NAME="SUperRyzeNS-${{ env.PREFIX }}-${{ env.BUILD_TIME }}.zip"
+    - name: 📄 Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
 
-        CAPTION="✅ <b>Kernel Build Success</b>
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        Device          : Redmi Note 10 Pro
-        Kernel           : ${{ env.KERNEL_NAME }}
-        Toolchain      : Neutron / Google Clang
-        Sender          : zeNS Bot
-        Build Time    : ${{ env.BUILD_TIME }}
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    - name: 📥 Download build artifacts
+      uses: actions/download-artifact@v4
+      with:
+        pattern: SUperRyzeNS-*
+        path: dist
+        merge-multiple: true
 
-        curl -v -f \
-          --connect-timeout 30 \
-          --max-time 300 \
-          --retry 3 \
-          --retry-delay 5 \
-          -F document=@"AnyKernel3/$ZIP_NAME" \
-          -F chat_id="${{ secrets.TG_CHAT_ID }}" \
-          -F parse_mode=HTML \
-          -F caption="$CAPTION" \
-          https://api.telegram.org/bot${{ secrets.TG_TOKEN }}/sendDocument
+    - name: 🧾 Check build output
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        ZIPS=(dist/*.zip)
+        if [ ${#ZIPS[@]} -eq 0 ]; then
+          echo "No zip files found in dist/"
+          exit 1
+        fi
+        echo "Found ${#ZIPS[@]} zip(s):"
+        printf '  %s\n' "${ZIPS[@]##*/}"
+
+    - name: 🏷️ Reserve Staging release on GitLab
+      id: reserve_gitlab
+      if: env.CHANNEL == 'Staging'
+      env:
+        GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        GITLAB_PROJECT: slipzsix/sweet-ryzens
+      run: |
+        set -euo pipefail
+        API="https://gitlab.com/api/v4/projects/${GITLAB_PROJECT//\//%2F}"
+        AUTH=(-H "PRIVATE-TOKEN: ${GITLAB_TOKEN}")
+
+        # Fail early with a clear message when the token or project is wrong.
+        PROJECT_JSON="$RUNNER_TEMP/gl-project.json"
+        CODE=$(curl -sS -o "$PROJECT_JSON" -w '%{http_code}' --max-time 30 \
+          "${AUTH[@]}" "$API" || true)
+        if [ "$CODE" != "200" ]; then
+          echo "::error::GitLab project ${GITLAB_PROJECT} is not accessible (HTTP ${CODE:-000}). Check the GITLAB_TOKEN secret and project path."
+          head -c 500 "$PROJECT_JSON" 2>/dev/null || true
+          exit 1
+        fi
+        DEFAULT_BRANCH=$(jq -r '.default_branch // "main"' "$PROJECT_JSON")
+        echo "GitLab project: ${GITLAB_PROJECT} (default branch ${DEFAULT_BRANCH})"
+
+        # Staging is stamped with the build time itself (Staging-19122026-1015),
+        # so every build gets its own release without keeping a counter.
+        STAMP=''
+        SRC=$(ls dist/SUperRyzeNS-MIUI-[0-9]*.zip 2>/dev/null | head -1 || true)
+        [ -n "$SRC" ] || SRC=$(ls dist/*.zip 2>/dev/null | head -1 || true)
+        if [ -n "$SRC" ]; then
+          STAMP=$(basename "$SRC" .zip | sed -nE 's/.*-([0-9]{8})-([0-9]{4})$/\1-\2/p')
+        fi
+        [ -n "$STAMP" ] || STAMP=$(TZ=Asia/Jakarta date '+%d%m%Y-%H%M')
+        echo "Staging build stamp: $STAMP"
+
+        # Creating the tag through the API is atomic: GitLab refuses a tag name
+        # that already exists, so a second build in the same minute takes the
+        # next suffix instead of overwriting the previous release.
+        TAG=""
+        for suffix in '' -2 -3 -4 -5; do
+          CAND="Staging-${STAMP}${suffix}"
+          BODY_FILE="$RUNNER_TEMP/gl-tag.json"
+          CODE=$(curl -sS -o "$BODY_FILE" -w '%{http_code}' --max-time 30 \
+            -X POST "${AUTH[@]}" \
+            --data-urlencode "tag_name=${CAND}" \
+            --data-urlencode "ref=${DEFAULT_BRANCH}" \
+            "$API/repository/tags" || true)
+          if [ "$CODE" = "201" ]; then
+            TAG="$CAND"
+            break
+          fi
+          if [ "$CODE" = "400" ] && grep -qi 'already exists' "$BODY_FILE" 2>/dev/null; then
+            echo "Tag ${CAND} already exists, trying next suffix"
+            continue
+          fi
+          echo "::error::Could not create GitLab tag ${CAND} (HTTP ${CODE:-000}):"
+          head -c 500 "$BODY_FILE" 2>/dev/null || true
+          exit 1
+        done
+        if [ -z "$TAG" ]; then
+          TAG="Staging-${STAMP}-$(TZ=Asia/Jakarta date '+%H%M%S')"
+          echo "WARNING: every suffix was taken, falling back to $TAG"
+        fi
+
+        URL="https://gitlab.com/${GITLAB_PROJECT}/-/releases/${TAG}"
+        echo "Staging release tag: $TAG"
+        echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+        echo "RELEASE_URL=$URL" >> "$GITHUB_ENV"
+        echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "release_url=$URL" >> "$GITHUB_OUTPUT"
+
+    - name: 🏷️ Reserve GitHub release tag
+      id: reserve_gh
+      if: env.CHANNEL == 'Release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        # The release channel counts up from the existing v2.<n> tags, so the
+        # next build is always one above the highest published release.
+        LAST=$(git ls-remote --tags origin 2>/dev/null \
+          | sed -nE 's#.*refs/tags/(v2\.[0-9]+)$#\1#p' \
+          | sed 's/^v2\.//' | sort -n | tail -1 || true)
+        START=$(( ${LAST:-0} + 1 ))
+        if [ -n "$LAST" ]; then
+          echo "Highest tag: v2.${LAST} -> next is v2.${START}"
+        else
+          echo "No v2.<n> tag yet -> starting at v2.${START}"
+        fi
+
+        TAG=""
+        for i in $(seq 0 10); do
+          CAND="v2.$((START + i))"
+          # Creating the tag through the API is atomic: it fails when the tag
+          # already exists, so two builds can never take the same number.
+          if gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+               -f ref="refs/tags/${CAND}" -f sha="$GITHUB_SHA" >/dev/null 2>&1; then
+            TAG="$CAND"
+            break
+          fi
+          echo "Tag ${CAND} is already taken"
+        done
+        if [ -z "$TAG" ]; then
+          echo "Could not reserve a v2.<n> tag"
+          exit 1
+        fi
+        echo "Reserved tag: $TAG"
+
+        # Draft first: the banner, zips and notes are uploaded while the page
+        # is still private, then the release is published in one step.
+        gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+          -f tag_name="$TAG" \
+          -f target_commitish="$GITHUB_SHA" \
+          -f name="🦊𝗦𝗨𝗽𝗲𝗿𝗥𝘆𝘇𝗲𝗡𝗦™" \
+          -f body="Preparing ${TAG}…" \
+          -F draft=true >/dev/null
+
+        echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+        echo "RELEASE_URL=https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_ENV"
+        echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "release_url=https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_OUTPUT"
+
+    - name: 📝 Generate release notes
+      if: env.CHANNEL == 'Release'
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+
+        TEMPLATE=.github/release/RELEASE.md
+        if [ ! -f "$TEMPLATE" ]; then
+          echo "Missing $TEMPLATE"
+          exit 1
+        fi
+
+        # Change the hero picture by replacing .github/release/banner.* — it is
+        # uploaded as a release asset and embedded straight from that asset URL,
+        # so the page stays valid forever without user-attachment links.
+        BANNER=''
+        for f in .github/release/banner.*; do
+          BANNER="$f"
+          break
+        done
+        if [ -z "$BANNER" ]; then
+          echo "Missing .github/release/banner.*"
+          exit 1
+        fi
+        BANNER_NAME="$(basename "$BANNER")"
+        cp "$BANNER" "dist/${BANNER_NAME}"
+
+        BANNER_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${BANNER_NAME}"
+        sed -e "s|{{BANNER}}|${BANNER_URL}|g" \
+            -e "s|{{TAG}}|${RELEASE_TAG}|g" \
+            "$TEMPLATE" > dist/RELEASE.md
+
+        if grep -q '{{' dist/RELEASE.md; then
+          echo "Unfilled placeholder left in the release notes:"
+          grep -n '{{' dist/RELEASE.md || true
+          exit 1
+        fi
+        echo "--- release notes preview ---"
+        head -8 dist/RELEASE.md
+
+    - name: 📤 Upload zips to GitLab
+      id: upload_gitlab
+      if: env.CHANNEL == 'Staging'
+      env:
+        GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        GITLAB_PROJECT: slipzsix/sweet-ryzens
+      run: |
+        set -euo pipefail
+        API="https://gitlab.com/api/v4/projects/${GITLAB_PROJECT//\//%2F}"
+        AUTH=(-H "PRIVATE-TOKEN: ${GITLAB_TOKEN}")
+        PKG="sweet-ryzens"
+        VERSION=$(printf '%s' "$RELEASE_TAG" | tr '[:upper:]' '[:lower:]')
+
+        shopt -s nullglob
+        ZIPS=(dist/*.zip)
+        if [ ${#ZIPS[@]} -eq 0 ]; then
+          echo "No zip files found in dist/"
+          exit 1
+        fi
+
+        # Staging publishes the flashable zips only: no README, no banner.
+        # Each zip goes into the project's generic package registry, which is
+        # made for binary files; the GitLab release links to these files.
+        for zip in "${ZIPS[@]}"; do
+          NAME="$(basename "$zip")"
+          URL="${API}/packages/generic/${PKG}/${VERSION}/${NAME}"
+          attempt=1
+          while :; do
+            CODE=$(curl -sS -o "$RUNNER_TEMP/gl-put.json" -w '%{http_code}' --max-time 600 \
+              -X PUT "${AUTH[@]}" --upload-file "$zip" "$URL" || true)
+            if [ "$CODE" = "201" ]; then
+              echo "Uploaded ${NAME}"
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::GitLab rejected ${NAME} (HTTP ${CODE:-000}):"
+              head -c 500 "$RUNNER_TEMP/gl-put.json" 2>/dev/null || true
+              exit 1
+            fi
+            echo "::warning::Upload of ${NAME} failed (HTTP ${CODE:-000}), retrying in 15s (attempt ${attempt}/3)"
+            sleep 15
+            attempt=$((attempt + 1))
+          done
+        done
+        echo "Uploaded ${#ZIPS[@]} zip(s) to GitLab ${GITLAB_PROJECT} (${PKG} ${VERSION})"
+
+    - name: 📤 Upload assets to GitHub release
+      if: env.CHANNEL == 'Release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        ZIPS=(dist/*.zip)
+        if [ ${#ZIPS[@]} -eq 0 ]; then
+          echo "No zip files found in dist/"
+          exit 1
+        fi
+        gh release upload "$RELEASE_TAG" \
+          --repo "$GITHUB_REPOSITORY" \
+          --clobber \
+          "${ZIPS[@]}" dist/banner.*
+        echo "Assets on the draft:"
+        gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+          --json assets --jq '.assets[].name'
+
+    - name: 🚀 Publish GitHub release
+      if: env.CHANNEL == 'Release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        gh release edit "$RELEASE_TAG" \
+          --repo "$GITHUB_REPOSITORY" \
+          --notes-file dist/RELEASE.md \
+          --draft=false \
+          --latest
+        echo "Published: $RELEASE_URL"
+
+    - name: 🚀 Publish GitLab release
+      if: env.CHANNEL == 'Staging'
+      env:
+        GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        GITLAB_PROJECT: slipzsix/sweet-ryzens
+      run: |
+        set -euo pipefail
+        ENC="${GITLAB_PROJECT//\//%2F}"
+        API="https://gitlab.com/api/v4/projects/${ENC}"
+        AUTH=(-H "PRIVATE-TOKEN: ${GITLAB_TOKEN}")
+        PKG="sweet-ryzens"
+        VERSION=$(printf '%s' "$RELEASE_TAG" | tr '[:upper:]' '[:lower:]')
+
+        shopt -s nullglob
+        ZIPS=(dist/*.zip)
+        if [ ${#ZIPS[@]} -eq 0 ]; then
+          echo "No zip files found in dist/"
+          exit 1
+        fi
+
+        # Staging has no changelog/banner: the release is just the zip list.
+        # Asset links point at the uploaded package files and also get clean
+        # direct URLs: https://gitlab.com/<project>/-/releases/<tag>/downloads/<file>
+        LINKS='[]'
+        FILES=''
+        for zip in "${ZIPS[@]}"; do
+          NAME="$(basename "$zip")"
+          FILE_URL="https://gitlab.com/api/v4/projects/${ENC}/packages/generic/${PKG}/${VERSION}/${NAME}"
+          LINKS=$(jq -c --arg n "$NAME" --arg u "$FILE_URL" \
+            '. + [{"name":$n,"url":$u,"link_type":"package","direct_asset_path":("/" + $n)}]' <<< "$LINKS")
+          FILES+="- ${NAME}"$'\n'
+        done
+
+        # The tag already starts with "Staging", so the notes only mention it
+        # once (as the build stamp) instead of "Staging build Staging-...".
+        DESC=$(printf 'Build `%s`\n\nFlashable zips:\n\n%s' "$RELEASE_TAG" "$FILES")
+
+        PAYLOAD=$(jq -nc \
+          --arg tag "$RELEASE_TAG" \
+          --arg name "Staging ${RELEASE_TAG#Staging-}" \
+          --arg desc "$DESC" \
+          --argjson links "$LINKS" \
+          '{tag_name:$tag, name:$name, description:$desc, assets:{links:$links}}')
+
+        CODE=$(curl -sS -o "$RUNNER_TEMP/gl-rel.json" -w '%{http_code}' --max-time 60 \
+          -X POST "${AUTH[@]}" -H 'Content-Type: application/json' -d "$PAYLOAD" \
+          "$API/releases" || true)
+        if [ "$CODE" != "201" ]; then
+          echo "::error::Could not create GitLab release ${RELEASE_TAG} (HTTP ${CODE:-000}):"
+          head -c 500 "$RUNNER_TEMP/gl-rel.json" 2>/dev/null || true
+          exit 1
+        fi
+        echo "Published: ${RELEASE_URL}"
+
+    - name: ⏳ Verify GitLab release
+      if: env.CHANNEL == 'Staging'
+      env:
+        GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        GITLAB_PROJECT: slipzsix/sweet-ryzens
+      run: |
+        set -euo pipefail
+        API="https://gitlab.com/api/v4/projects/${GITLAB_PROJECT//\//%2F}"
+        AUTH=(-H "PRIVATE-TOKEN: ${GITLAB_TOKEN}")
+        EXPECTED=$(ls -1 dist/*.zip | wc -l)
+        for attempt in $(seq 1 12); do
+          INFO=$(curl -sS --max-time 30 "${AUTH[@]}" "$API/releases/${RELEASE_TAG}" || true)
+          HAVE=$(printf '%s' "$INFO" | jq -r '(.assets.links // []) | length' 2>/dev/null || echo 0)
+          if [ "${HAVE:-0}" -ge "$EXPECTED" ] \
+             && curl -sfL -o /dev/null -A 'Mozilla/5.0' --max-time 30 "$RELEASE_URL"; then
+            echo "GitLab release is live with ${HAVE}/${EXPECTED} links"
+            exit 0
+          fi
+          echo "GitLab release not ready yet (attempt ${attempt}/12, links=${HAVE:-0}/${EXPECTED})"
+          sleep 10
+        done
+        echo "WARNING: GitLab release did not verify in time, check ${RELEASE_URL}"
+
+    - name: ⏳ Verify GitHub release
+      if: env.CHANNEL == 'Release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        EXPECTED=$(( $(ls -1 dist/*.zip | wc -l) + 1 ))
+        for attempt in $(seq 1 12); do
+          INFO=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,assets 2>/dev/null || echo '{}')
+          DRAFT=$(printf '%s' "$INFO" | jq -r 'if .isDraft == null then "unknown" elif .isDraft then "true" else "false" end')
+          HAVE=$(printf '%s' "$INFO" | jq -r '.assets // [] | length')
+          if [ "$DRAFT" = "false" ] && [ "${HAVE:-0}" -ge "$EXPECTED" ] \
+             && curl -sf -o /dev/null -A 'Mozilla/5.0' --max-time 20 "$RELEASE_URL"; then
+            echo "Release is live with ${HAVE}/${EXPECTED} assets"
+            exit 0
+          fi
+          echo "Release not ready yet (attempt ${attempt}/12, draft=${DRAFT}, assets=${HAVE:-0}/${EXPECTED})"
+          sleep 10
+        done
+        echo "WARNING: release did not verify in time, check $RELEASE_URL"
+
+    - name: 💌 Send Telegram release
+      if: ${{ needs.build.result == 'success' }}
+      env:
+        TG_TOKEN: ${{ secrets.TG_TOKEN }}
+        TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      run: |
+        set -uo pipefail
+        esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+        nb() { sed 's/^\([^ ]*\) /\1\&nbsp;/'; }
+        zw() { sed 's/\([-_]\)/\1\xe2\x80\x8b/g'; }
+        row() { printf '<tr><th align="left">%s</th><td>%s</td></tr>' "$(nb <<< "$1")" "$(esc <<< "$2" | nb | zw)"; }
+        btn() {
+          local u
+          u="$(esc <<< "$2" | sed 's/"/\&quot;/g')"
+          printf '<tg-button-row><tg-button type="url" url="%s" style="success">%s</tg-button></tg-button-row>' "$u" "$1"
+        }
+
+        ROWS=''
+        BUTTONS=''
+        LINES=''
+        KB='[]'
+        FOUND=0
+        BUILD_TIME=''
+        for variant in MIUI MIUI-NSU LEGACY AOSP AOSP-NSU; do
+          if [ "$variant" = "AOSP" ]; then
+            FILE=$(find dist -maxdepth 1 -type f -name 'SUperRyzeNS-AOSP-*.zip' ! -name '*-AOSP-NSU-*' | head -1)
+          elif [ "$variant" = "MIUI" ]; then
+            FILE=$(find dist -maxdepth 1 -type f -name 'SUperRyzeNS-MIUI-*.zip' ! -name '*-MIUI-NSU-*' | head -1)
+          else
+            FILE=$(find dist -maxdepth 1 -type f -name "SUperRyzeNS-${variant}-*.zip" | head -1)
+          fi
+          [ -n "$FILE" ] || continue
+          BASE=$(basename "$FILE" .zip)
+          NAME=$(printf '%s' "$BASE" | sed -E 's/-[0-9]{8}-[0-9]{4}$//')
+          if [ -z "$BUILD_TIME" ]; then
+            STAMP=$(printf '%s' "$BASE" | sed -nE 's/.*-([0-9]{8})-([0-9]{4})$/\1 \2/p')
+            if [ -n "$STAMP" ]; then
+              D=${STAMP% *}
+              T=${STAMP#* }
+              BUILD_TIME="${D:0:2}-${D:2:2}-${D:4:4} ${T:0:2}:${T:2:2} WIB"
+            fi
+          fi
+          FOUND=$((FOUND+1))
+          ROWS+="$(row "♻️ ${variant}" "📁 ${NAME}")"
+          LINES+="♻️ ${variant} — 📁 ${NAME}"$'\n'
+        done
+        if [ "$FOUND" -eq 0 ]; then
+          echo "No zip files to announce"
+          exit 1
+        fi
+        ROWS+="$(row "🟢 Build Status" "✅ All variants built cleanly.")"
+        [ -n "$BUILD_TIME" ] || BUILD_TIME='unknown'
+
+        BUTTONS="$(btn "DOWNLOAD" "$RELEASE_URL")"
+
+        MGR=''
+        MGR+='<tg-button-row>'
+        MGR+='<tg-button type="url" style="success" url="https://t.me/KernelSU_group/3234/502075">KernelSU</tg-button>'
+        MGR+='<tg-button type="url" style="success" url="https://t.me/ksunext_ci/15283">KernelSU-Next</tg-button>'
+        MGR+='</tg-button-row>'
+        MGR+='<tg-button-row>'
+        MGR+='<tg-button type="url" style="success" url="https://t.me/BakaSU_Grp/4/354203">BakaSU</tg-button>'
+        MGR+='<tg-button type="url" style="success" url="https://t.me/FinaSU/109">FinaSU</tg-button>'
+        MGR+='</tg-button-row>'
+
+        KB=$(jq -c \
+          --arg t "DOWNLOAD" --arg u "$RELEASE_URL" \
+          --arg ksu "https://t.me/KernelSU_group/3234/502075" \
+          --arg ksun "https://t.me/ksunext_ci/15283" \
+          --arg fina "https://t.me/FinaSU/109" \
+          --arg baka "https://t.me/BakaSU_Grp/4/354203" \
+          '[[{"text":$t,"url":$u}],
+            [{"text":"KernelSU","url":$ksu},{"text":"KernelSU-Next","url":$ksun}],
+            [{"text":"BakaSU","url":$baka},{"text":"FinaSU","url":$fina}]]')
+
+        HTML="<tg-button-row><tg-button type=\"callback_data\" style=\"success\" data=\"noop\">🦊SUperRyzeNS™</tg-button></tg-button-row>"
+        HTML+="<table bordered>${ROWS}</table>"
+        HTML+="<table bordered>"
+        HTML+="$(row "Release tag" "$RELEASE_TAG")"
+        HTML+="$(row "Build time" "$BUILD_TIME")"
+        HTML+="$(row "Device" "Redmi Note 10 Pro")"
+        HTML+="</table>"
+        HTML+="$BUTTONS"
+        HTML+="$MGR"
+
+        RICH=$(jq -nc --arg h "$HTML" '{html:$h, skip_entity_detection:true}')
+        RESP=$(curl -sS --connect-timeout 30 --max-time 60 -X POST \
+          "https://api.telegram.org/bot${TG_TOKEN}/sendRichMessage" \
+          --data-urlencode "chat_id=${TG_CHAT_ID}" \
+          --data-urlencode "rich_message=${RICH}" \
+          -w $'\n%{http_code}')
+        CODE=$(printf '%s' "$RESP" | tail -n1)
+        BODY=$(printf '%s' "$RESP" | sed '$d')
+        echo "sendRichMessage HTTP ${CODE}"
+        printf '%s\n' "$BODY" | head -c 1200
+
+        if [ "$CODE" != "200" ]; then
+          echo "Rich message failed, falling back to plain text"
+          TEXT=$'🦊 SUperRyzeNS™\n'
+          TEXT+="$LINES"
+          TEXT+=$'🟢 Build Status ✅ All variants built cleanly.\n'
+          TEXT+="🔗 ${RELEASE_URL}"$'\n'
+          TEXT+=$'Manager: <a href="https://t.me/KernelSU_group/3234/502075">KernelSU</a> <a href="https://t.me/ksunext_ci/15283">KernelSU-Next</a> / <a href="https://t.me/BakaSU_Grp/4/354203">BakaSU</a> <a href="https://t.me/FinaSU/109">FinaSU</a>'
+          PAYLOAD=$(jq -n --arg chat "$TG_CHAT_ID" --arg text "$TEXT" --argjson kb "$KB" '{chat_id:$chat, text:$text, parse_mode:"HTML", disable_web_page_preview:true, reply_markup:{inline_keyboard:$kb}}')
+          curl -sS --connect-timeout 30 --max-time 60 -H "Content-Type: application/json" -d "$PAYLOAD" "https://api.telegram.org/bot${TG_TOKEN}/sendMessage"
+        fi
+
+  failure:
+    needs: [build, release]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: 💌 Send Telegram failure notice
+      env:
+        TG_TOKEN: ${{ secrets.TG_TOKEN }}
+        TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        GH_TOKEN: ${{ github.token }}
+        STAGING_UPLOAD_OUTCOME: ${{ needs.release.outputs.staging_upload }}
+        STAGING_DOWNLOAD_URL: ${{ needs.release.outputs.release_url }}
+      run: |
+        set -euo pipefail
+
+        esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+        nb() { sed 's/^\([^ ]*\) /\1\&nbsp;/'; }
+        zw() { sed 's/\([-_]\)/\1\xe2\x80\x8b/g'; }
+        row() { printf '<tr><th align="left">%s</th><td>%s</td></tr>' "$(nb <<< "$1")" "$(esc <<< "$2" | nb | zw)"; }
+        btn() {
+          local u
+          u="$(esc <<< "$2" | sed 's/"/\&quot;/g')"
+          printf '<tg-button-row><tg-button type="url" url="%s" style="success">%s</tg-button></tg-button-row>' "$u" "$1"
+        }
+
+        RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+        if ! JOBS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" 2>/dev/null); then
+          JOBS='{"jobs":[]}'
+        fi
+
+        # Any failed GitLab/staging release step (tag reservation,
+        # package upload, publish, or the download wait) means the URL is not usable.
+        STAGING_FAILED=0
+        if jq -e '[.jobs[]? | select(.name == "release") | .steps[]?
+                   | select(.conclusion == "failure") | .name
+                   | select(test("GitLab|Reserve Staging"))] | length > 0' \
+             >/dev/null <<<"$JOBS"; then
+          STAGING_FAILED=1
+        fi
+
+        STAGING_OK=0
+        if [ "${STAGING_UPLOAD_OUTCOME:-}" = "success" ] && [ -n "${STAGING_DOWNLOAD_URL:-}" ] && [ "$STAGING_FAILED" = "0" ]; then
+          STAGING_OK=1
+        fi
+
+        # One row per matrix variant: the failed job is marked ❌, every job
+        # that finished cleanly still gets its flashable zip name.
+        ROWS=''
+        LINES=''
+        BUILD_FAILED=0
+        for variant in MIUI MIUI-NSU LEGACY AOSP AOSP-NSU; do
+          CONC=$(jq -r --arg n "build (${variant})" \
+            '[.jobs[]? | select(.name == $n) | .conclusion][0] // "missing"' <<<"$JOBS")
+          if [ "$CONC" = "success" ]; then
+            ROWS+="$(row "♻️ ${variant}" "📁 SUperRyzeNS-${variant}")"
+            LINES+="♻️ ${variant} — 📁 SUperRyzeNS-${variant}"$'\n'
+          else
+            BUILD_FAILED=1
+            ROWS+="$(row "♻️ ${variant}" "❌ fail")"
+            LINES+="♻️ ${variant} — ❌ fail"$'\n'
+          fi
+        done
+
+        if [ "$BUILD_FAILED" = "1" ] && [ "$STAGING_FAILED" = "1" ]; then
+          STATUS='🚫 build & upload failed'
+        elif [ "$BUILD_FAILED" = "1" ]; then
+          STATUS='🚫 some variants failed'
+        elif [ "$STAGING_FAILED" = "1" ]; then
+          STATUS='🚫 upload failed'
+        else
+          STATUS='🚫 release failed'
+        fi
+        ROWS+="$(row "🟠 Build Status" "${STATUS}")"
+        LINES+="🟠 Build Status — ${STATUS}"$'\n'
+
+        # Prefer the artifact timestamp (same value the success message shows),
+        # then fall back to the run start time.
+        if ! ARTS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" 2>/dev/null); then
+          ARTS='{"artifacts":[]}'
+        fi
+        ART=$(jq -r '[.artifacts[]?
+          | select(.name | test("^SUperRyzeNS-(MIUI|MIUI-NSU|LEGACY|AOSP|AOSP-NSU)-[0-9]{8}-[0-9]{4}$"))][0].name // empty' <<<"$ARTS")
+        BUILD_TIME=''
+        if [ -n "$ART" ]; then
+          STAMP=${ART##*-}
+          DATE=${ART%-*}
+          DATE=${DATE##*-}
+          if [ ${#DATE} -eq 8 ] && [ ${#STAMP} -eq 4 ]; then
+            BUILD_TIME="${DATE:0:2}-${DATE:2:2}-${DATE:4:4} ${STAMP:0:2}:${STAMP:2:2} WIB"
+          fi
+        fi
+        if [ -z "$BUILD_TIME" ]; then
+          if ! RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" 2>/dev/null); then
+            RUN='{}'
+          fi
+          STARTED=$(jq -r '.run_started_at // .created_at // empty' <<<"$RUN")
+          if [ -n "$STARTED" ]; then
+            BUILD_TIME=$(TZ=Asia/Jakarta date -d "$STARTED" '+%d-%m-%Y %H:%M WIB' 2>/dev/null || true)
+          fi
+        fi
+        [ -n "$BUILD_TIME" ] || BUILD_TIME=$(TZ=Asia/Jakarta date '+%d-%m-%Y %H:%M WIB')
+
+        # Partial Staging builds that uploaded successfully get a DOWNLOAD
+        # button to GitLab; staging upload failures get UPLOAD FAIL. DETAIL
+        # always stays available, and manager buttons are never added here.
+        BTN_LABELS=()
+        BTN_URLS=()
+        if [ "$STAGING_OK" = "1" ]; then
+          BTN_LABELS+=("DOWNLOAD")
+          BTN_URLS+=("$STAGING_DOWNLOAD_URL")
+        elif [ "$STAGING_FAILED" = "1" ]; then
+          BTN_LABELS+=("UPLOAD FAIL")
+          BTN_URLS+=("$RUN_URL")
+        fi
+        BTN_LABELS+=("DETAIL")
+        BTN_URLS+=("$RUN_URL")
+
+        BUTTONS=''
+        KB='[]'
+        for i in "${!BTN_LABELS[@]}"; do
+          BUTTONS+="$(btn "${BTN_LABELS[$i]}" "${BTN_URLS[$i]}")"
+          KB=$(jq -c --arg t "${BTN_LABELS[$i]}" --arg u "${BTN_URLS[$i]}" \
+            '. + [[{"text":$t,"url":$u}]]' <<<"$KB")
+        done
+
+        HTML="<tg-button-row><tg-button type=\"callback_data\" style=\"success\" data=\"noop\">🦊SUperRyzeNS™</tg-button></tg-button-row>"
+        HTML+="<table bordered>${ROWS}</table>"
+        HTML+="<table bordered>"
+        HTML+="$(row "Run" "#${GITHUB_RUN_NUMBER}")"
+        HTML+="$(row "Build time" "$BUILD_TIME")"
+        HTML+="$(row "Device" "Redmi Note 10 Pro")"
+        HTML+="</table>"
+        HTML+="$BUTTONS"
+
+        RICH=$(jq -nc --arg h "$HTML" '{html:$h, skip_entity_detection:true}')
+        RESP=$(curl -sS --connect-timeout 30 --max-time 60 -X POST \
+          "https://api.telegram.org/bot${TG_TOKEN}/sendRichMessage" \
+          --data-urlencode "chat_id=${TG_CHAT_ID}" \
+          --data-urlencode "rich_message=${RICH}" \
+          -w $'\n%{http_code}')
+        CODE=$(printf '%s' "$RESP" | tail -n1)
+        BODY=$(printf '%s' "$RESP" | sed '$d')
+        echo "sendRichMessage HTTP ${CODE}"
+        printf '%s\n' "$BODY" | head -c 1200
+
+        if [ "$CODE" != "200" ]; then
+          echo "Rich message failed, falling back to plain text"
+          TEXT=$'🦊 SUperRyzeNS™\n'
+          TEXT+="$LINES"
+          TEXT+="🔗 ${RUN_URL}"$'\n'
+          PAYLOAD=$(jq -n --arg chat "$TG_CHAT_ID" --arg text "$TEXT" --argjson kb "$KB" \
+            '{chat_id:$chat, text:$text, parse_mode:"HTML", disable_web_page_preview:true, reply_markup:{inline_keyboard:$kb}}')
+          curl -sS --fail --connect-timeout 30 --max-time 60 -H "Content-Type: application/json" \
+            -d "$PAYLOAD" "https://api.telegram.org/bot${TG_TOKEN}/sendMessage"
+        fi
