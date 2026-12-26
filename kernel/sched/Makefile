@@ -34,4 +34,3 @@ obj-$(CONFIG_CPU_FREQ_GOV_REFLEX) += cpufreq_reflex.o
 obj-$(CONFIG_MEMBARRIER) += membarrier.o
 obj-$(CONFIG_SCHED_CORE_CTL) += core_ctl.o
 obj-$(CONFIG_PSI) += psi.o
-obj-$(CONFIG_SCHED_BORE) += bore.o
