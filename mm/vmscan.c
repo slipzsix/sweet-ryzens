@@ -5435,7 +5435,14 @@ static bool shrink_node(pg_data_t *pgdat, struct scan_control *sc)
 	} while (should_continue_reclaim(pgdat, sc->nr_reclaimed - nr_reclaimed,
 					 sc->nr_scanned - nr_scanned, sc));
 
-	if (sc->priority < DEF_PRIORITY / 2)
+	/*
+	 * Let reclaim swap anonymous pages out to zram while swap space is
+	 * still available; only wake Simple LMK once swap is effectively
+	 * exhausted. Without a configured swap device get_nr_swap_pages()
+	 * is zero, preserving the previous behavior.
+	 */
+	if (sc->priority < DEF_PRIORITY / 2 &&
+	    get_nr_swap_pages() < SWAP_CLUSTER_MAX)
 		simple_lmk_reclaim_needed();
 
 	/*
