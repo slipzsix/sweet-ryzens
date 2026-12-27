@@ -921,6 +921,13 @@ int cam_fd_hw_start(void *hw_priv, void *hw_start_args, uint32_t arg_size)
 		return -EINVAL;
 	}
 
+	if (!start_args->num_hw_update_entries ||
+		start_args->num_hw_update_entries > CAM_FD_MAX_HW_ENTRIES) {
+		CAM_ERR(CAM_FD, "Invalid hw update entries %u",
+			start_args->num_hw_update_entries);
+		return -EINVAL;
+	}
+
 	fd_core = (struct cam_fd_core *)fd_hw->core_info;
 	hw_static_info = fd_core->hw_static_info;
 
@@ -965,7 +972,7 @@ int cam_fd_hw_start(void *hw_priv, void *hw_start_args, uint32_t arg_size)
 		cdm_cmd->userdata = NULL;
 		cdm_cmd->cookie = 0;
 
-		for (i = 0 ; i <= start_args->num_hw_update_entries; i++) {
+		for (i = 0 ; i < start_args->num_hw_update_entries; i++) {
 			cmd = (start_args->hw_update_entries + i);
 			cdm_cmd->cmd[i].bl_addr.mem_handle = cmd->handle;
 			cdm_cmd->cmd[i].offset = cmd->offset;

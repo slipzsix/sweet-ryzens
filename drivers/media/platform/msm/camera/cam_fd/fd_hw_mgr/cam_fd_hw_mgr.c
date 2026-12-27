@@ -715,7 +715,7 @@ static int cam_fd_mgr_util_prepare_hw_update_entries(
 {
 	int i, rc;
 	struct cam_hw_update_entry *hw_entry;
-	uint32_t num_ent;
+	uint32_t num_ent, max_hw_entries;
 	struct cam_fd_hw_mgr_ctx *hw_ctx =
 		(struct cam_fd_hw_mgr_ctx *)prepare->ctxt_to_hw_map;
 	struct cam_fd_device *hw_device;
@@ -761,11 +761,13 @@ static int cam_fd_mgr_util_prepare_hw_update_entries(
 
 	hw_entry = prepare->hw_update_entries;
 	num_ent = 0;
+	max_hw_entries = min_t(uint32_t, prepare->max_hw_update_entries,
+		CAM_FD_MAX_HW_ENTRIES);
 
 	if (prestart_args->pre_config_buf_size) {
-		if ((num_ent + 1) >= prepare->max_hw_update_entries) {
+		if (num_ent >= max_hw_entries) {
 			CAM_ERR(CAM_FD, "Insufficient  HW entries :%d %d",
-				num_ent, prepare->max_hw_update_entries);
+				num_ent, max_hw_entries);
 			return -EINVAL;
 		}
 
@@ -792,9 +794,9 @@ static int cam_fd_mgr_util_prepare_hw_update_entries(
 		if (cmd_desc[i].meta_data != CAM_FD_CMD_BUFFER_ID_CDM)
 			continue;
 
-		if (num_ent + 1 >= prepare->max_hw_update_entries) {
+		if (num_ent >= max_hw_entries) {
 			CAM_ERR(CAM_FD, "Insufficient  HW entries :%d %d",
-				num_ent, prepare->max_hw_update_entries);
+				num_ent, max_hw_entries);
 			return -EINVAL;
 		}
 
@@ -805,9 +807,9 @@ static int cam_fd_mgr_util_prepare_hw_update_entries(
 	}
 
 	if (prestart_args->post_config_buf_size) {
-		if (num_ent + 1 >= prepare->max_hw_update_entries) {
+		if (num_ent >= max_hw_entries) {
 			CAM_ERR(CAM_FD, "Insufficient  HW entries :%d %d",
-				num_ent, prepare->max_hw_update_entries);
+				num_ent, max_hw_entries);
 			return -EINVAL;
 		}
 
@@ -880,8 +882,17 @@ static int cam_fd_mgr_util_submit_frame(void *priv, void *data)
 
 	trace_cam_submit_to_hw("FD", frame_req->request_id);
 
+	/*
+	 * Keep frame_req_mutex locked until the frame is visible in the
+	 * processing list and the hardware has been started. Otherwise a
+	 * concurrent flush/stop can miss the in-flight frame, unmap its
+	 * buffers and leave the FD hardware writing to stale IOVA.
+	 */
 	list_del_init(&frame_req->list);
-	mutex_unlock(&hw_mgr->frame_req_mutex);
+	list_add_tail(&frame_req->list, &hw_mgr->frame_processing_list);
+	hw_device->ready_to_process = false;
+	hw_device->cur_hw_ctx = hw_ctx;
+	hw_device->req_id = frame_req->request_id;
 
 	if (hw_device->hw_intf->hw_ops.start) {
 		start_args.hw_ctx = hw_ctx;
@@ -896,45 +907,27 @@ static int cam_fd_mgr_util_submit_frame(void *priv, void *data)
 			sizeof(start_args));
 		if (rc) {
 			CAM_ERR(CAM_FD, "Failed in HW Start %d", rc);
-			mutex_unlock(&hw_device->lock);
-			goto put_req_into_free_list;
+			goto start_failed;
 		}
 	} else {
 		CAM_ERR(CAM_FD, "Invalid hw_ops.start");
-		mutex_unlock(&hw_device->lock);
 		rc = -EPERM;
-		goto put_req_into_free_list;
+		goto start_failed;
 	}
-
-	hw_device->ready_to_process = false;
-	hw_device->cur_hw_ctx = hw_ctx;
-	hw_device->req_id = frame_req->request_id;
-	mutex_unlock(&hw_device->lock);
 
 	cam_common_util_get_curr_timestamp(&frame_req->submit_timestamp);
-	rc = cam_fd_mgr_util_put_frame_req(
-		&hw_mgr->frame_processing_list, &frame_req);
-	if (rc) {
-		CAM_ERR(CAM_FD,
-			"Failed in putting frame req in processing list");
-		goto stop_unlock;
-	}
+	mutex_unlock(&hw_device->lock);
+	mutex_unlock(&hw_mgr->frame_req_mutex);
 
-	return rc;
+	return 0;
 
-stop_unlock:
-	if (hw_device->hw_intf->hw_ops.stop) {
-		struct cam_fd_hw_stop_args stop_args;
-
-		stop_args.hw_ctx = hw_ctx;
-		stop_args.ctx_hw_private = hw_ctx->ctx_hw_private;
-		stop_args.hw_req_private = &frame_req->hw_req_private;
-		if (hw_device->hw_intf->hw_ops.stop(
-			hw_device->hw_intf->hw_priv, &stop_args,
-			sizeof(stop_args)))
-			CAM_ERR(CAM_FD, "Failed in HW Stop %d", rc);
-	}
-put_req_into_free_list:
+start_failed:
+	list_del_init(&frame_req->list);
+	hw_device->ready_to_process = true;
+	hw_device->cur_hw_ctx = NULL;
+	hw_device->req_id = -1;
+	mutex_unlock(&hw_device->lock);
+	mutex_unlock(&hw_mgr->frame_req_mutex);
 	cam_fd_mgr_util_put_frame_req(&hw_mgr->frame_free_list, &frame_req);
 
 	return rc;
@@ -1384,6 +1377,8 @@ static int cam_fd_mgr_hw_flush_req(void *hw_mgr_priv,
 				goto unlock_dev_flush_req;
 
 			if (hw_device->hw_intf->hw_ops.stop) {
+				memset(&hw_stop_args, 0,
+					sizeof(hw_stop_args));
 				hw_stop_args.hw_ctx = hw_ctx;
 				rc = hw_device->hw_intf->hw_ops.stop(
 					hw_device->hw_intf->hw_priv,
@@ -1395,6 +1390,8 @@ static int cam_fd_mgr_hw_flush_req(void *hw_mgr_priv,
 					goto unlock_dev_flush_req;
 				}
 				hw_device->ready_to_process = true;
+				hw_device->cur_hw_ctx = NULL;
+				hw_device->req_id = -1;
 			}
 
 unlock_dev_flush_req:
@@ -1407,6 +1404,15 @@ unlock_dev_flush_req:
 	for (i = 0; i < flush_args->num_req_pending; i++) {
 		flush_req = (struct cam_fd_mgr_frame_request *)
 			flush_args->flush_req_pending[i];
+		cam_fd_mgr_util_put_frame_req(&hw_mgr->frame_free_list,
+			&flush_req);
+	}
+
+	for (i = 0; i < flush_args->num_req_active; i++) {
+		flush_req = (struct cam_fd_mgr_frame_request *)
+			flush_args->flush_req_active[i];
+		CAM_DBG(CAM_FD, "flush active req %llu",
+			flush_req->request_id);
 		cam_fd_mgr_util_put_frame_req(&hw_mgr->frame_free_list,
 			&flush_req);
 	}
@@ -1469,6 +1475,7 @@ static int cam_fd_mgr_hw_flush_ctx(void *hw_mgr_priv,
 			goto unlock_dev_flush_ctx;
 
 		if (hw_device->hw_intf->hw_ops.stop) {
+			memset(&hw_stop_args, 0, sizeof(hw_stop_args));
 			hw_stop_args.hw_ctx = hw_ctx;
 			rc = hw_device->hw_intf->hw_ops.stop(
 				hw_device->hw_intf->hw_priv, &hw_stop_args,
@@ -1478,6 +1485,8 @@ static int cam_fd_mgr_hw_flush_ctx(void *hw_mgr_priv,
 				goto unlock_dev_flush_ctx;
 			}
 			hw_device->ready_to_process = true;
+			hw_device->cur_hw_ctx = NULL;
+			hw_device->req_id = -1;
 		}
 
 unlock_dev_flush_ctx:
@@ -1646,6 +1655,7 @@ static int cam_fd_mgr_hw_stop(void *hw_mgr_priv, void *mgr_stop_args)
 		(struct cam_hw_stop_args *)mgr_stop_args;
 	struct cam_fd_hw_mgr_ctx *hw_ctx;
 	struct cam_fd_device *hw_device;
+	struct cam_fd_hw_stop_args hw_stop_args;
 	struct cam_fd_hw_deinit_args hw_deinit_args;
 	int rc = 0;
 
@@ -1669,10 +1679,33 @@ static int cam_fd_mgr_hw_stop(void *hw_mgr_priv, void *mgr_stop_args)
 		return rc;
 	}
 
+	mutex_lock(&hw_mgr->frame_req_mutex);
+	mutex_lock(&hw_device->lock);
 	CAM_DBG(CAM_FD, "FD Device ready_to_process = %d",
 		hw_device->ready_to_process);
 
+	/*
+	 * Make sure the FD core is halted and reset before its resources
+	 * are disabled, otherwise an in-flight frame may still DMA to
+	 * buffers that are being unmapped by the camera context.
+	 */
+	if ((hw_device->ready_to_process == false) &&
+		(hw_device->cur_hw_ctx == hw_ctx) &&
+		hw_device->hw_intf->hw_ops.stop) {
+		memset(&hw_stop_args, 0, sizeof(hw_stop_args));
+		hw_stop_args.hw_ctx = hw_ctx;
+		rc = hw_device->hw_intf->hw_ops.stop(
+			hw_device->hw_intf->hw_priv, &hw_stop_args,
+			sizeof(hw_stop_args));
+		if (rc)
+			CAM_ERR(CAM_FD, "Failed in HW Stop %d", rc);
+	}
+
 	hw_device->ready_to_process = true;
+	hw_device->cur_hw_ctx = NULL;
+	hw_device->req_id = -1;
+	mutex_unlock(&hw_device->lock);
+	mutex_unlock(&hw_mgr->frame_req_mutex);
 
 	if (hw_device->hw_intf->hw_ops.deinit) {
 		hw_deinit_args.hw_ctx = hw_ctx;
@@ -1829,6 +1862,18 @@ static int cam_fd_mgr_hw_config(void *hw_mgr_priv, void *hw_config_args)
 	}
 
 	frame_req = config->priv;
+	if (!frame_req) {
+		CAM_ERR(CAM_FD, "Invalid frame request");
+		return -EINVAL;
+	}
+
+	if (config->num_hw_update_entries > CAM_FD_MAX_HW_ENTRIES) {
+		CAM_ERR(CAM_FD, "Invalid num hw update entries %u",
+			config->num_hw_update_entries);
+		cam_fd_mgr_util_put_frame_req(&hw_mgr->frame_free_list,
+			&frame_req);
+		return -EINVAL;
+	}
 
 	trace_cam_apply_req("FD", frame_req->request_id);
 	CAM_DBG(CAM_FD, "FrameHWConfig : Frame[%lld]", frame_req->request_id);
