@@ -25,6 +25,15 @@
 #define JEITA_VOTER		"JEITA_VOTER"
 #define DYNAMIC_FV_VOTER	"DYNAMIC_FV_VOTER"
 #define BATT_PROFILE_VOTER	"BATT_PROFILE_VOTER"
+#define OVERCHARGE_VOTER	"OVERCHARGE_VOTER"
+
+/* Keep the voltage guard above the pack's FFC float voltage */
+#define OVERCHARGE_FV_MARGIN_UV	50000
+#define DEFAULT_MAX_FV_UV	4470000
+
+static int charge_limit = 100;
+module_param(charge_limit, int, 0644);
+static bool overcharge_cut;
 
 #define is_between(left, right, value) \
 		(((left) >= (right) && (left) >= (value) \
@@ -1114,6 +1123,65 @@ static int handle_battery_insertion(struct step_chg_info *chip)
 	return rc;
 }
 
+static void handle_overcharge_protect(struct step_chg_info *chip)
+{
+	struct votable *chg_disable_votable = find_votable("CHG_DISABLE");
+	struct votable *cp_disable_votable = find_votable("CP_DISABLE");
+	union power_supply_propval prop = {0, };
+	int soc, vbat_uv = 0, limit = charge_limit;
+	int max_fv_uv = DEFAULT_MAX_FV_UV;
+	bool usb_present;
+
+	usb_present = is_usb_available(chip) &&
+		      power_supply_get_property(chip->usb_psy,
+			      POWER_SUPPLY_PROP_PRESENT, &prop) == 0 &&
+		      prop.intval;
+	if (!usb_present) {
+		overcharge_cut = false;
+		goto apply_vote;
+	}
+
+	if (!is_bms_available(chip) ||
+	    power_supply_get_property(chip->bms_psy,
+		    POWER_SUPPLY_PROP_CAPACITY, &prop) < 0)
+		return;
+	soc = prop.intval;
+
+	if (power_supply_get_property(chip->bms_psy,
+		    POWER_SUPPLY_PROP_VOLTAGE_NOW, &prop) == 0)
+		vbat_uv = prop.intval;
+
+	if (is_batt_available(chip) &&
+	    power_supply_get_property(chip->batt_psy,
+		    POWER_SUPPLY_PROP_VOLTAGE_MAX, &prop) == 0 &&
+	    prop.intval > 0)
+		max_fv_uv = prop.intval;
+
+	if (limit < 50 || limit > 100) {
+		overcharge_cut = false;
+	} else {
+		/*
+		 * The pack legitimately charges up to its FFC float voltage
+		 * (4.47V on sweet).  Keep the overcharge cut-off above that
+		 * target, otherwise it fires while FC2 is still tapering and
+		 * makes usbpd-pm bounce between PPS and 5V charging.
+		 *
+		 * Once cut, resume charging when the battery falls 5% below
+		 * charge_limit while the charger remains connected.
+		 */
+		if (soc >= limit || vbat_uv >= max_fv_uv + OVERCHARGE_FV_MARGIN_UV)
+			overcharge_cut = true;
+		else if (overcharge_cut && soc <= (limit - 5))
+			overcharge_cut = false;
+	}
+
+apply_vote:
+	if (chg_disable_votable)
+		vote(chg_disable_votable, OVERCHARGE_VOTER, overcharge_cut, 0);
+	if (cp_disable_votable)
+		vote(cp_disable_votable, OVERCHARGE_VOTER, overcharge_cut, 0);
+}
+
 static void status_change_work(struct work_struct *work)
 {
 	struct step_chg_info *chip = container_of(work,
@@ -1160,6 +1228,8 @@ static void status_change_work(struct work_struct *work)
 			}
 		}
 	}
+
+	handle_overcharge_protect(chip);
 
 	/* Remove stale votes on USB removal */
 	if (is_usb_available(chip)) {
