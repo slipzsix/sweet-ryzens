@@ -20,6 +20,7 @@
 #include <linux/gfp.h>
 #include <linux/kernel_stat.h>
 #include <linux/swap.h>
+#include <linux/sizes.h>
 #include <linux/pagemap.h>
 #include <linux/init.h>
 #include <linux/highmem.h>
@@ -5437,12 +5438,13 @@ static bool shrink_node(pg_data_t *pgdat, struct scan_control *sc)
 
 	/*
 	 * Let reclaim swap anonymous pages out to zram while swap space is
-	 * still available; only wake Simple LMK once swap is effectively
-	 * exhausted. Without a configured swap device get_nr_swap_pages()
-	 * is zero, preserving the previous behavior.
+	 * still available; only wake Simple LMK once free swap drops below
+	 * a 256 MiB reserve so it acts before zram is completely full and
+	 * reclaim starts thrashing. Without a configured swap device
+	 * get_nr_swap_pages() is zero, preserving the previous behavior.
 	 */
 	if (sc->priority < DEF_PRIORITY / 2 &&
-	    get_nr_swap_pages() < SWAP_CLUSTER_MAX)
+	    get_nr_swap_pages() < (256UL * SZ_1M / PAGE_SIZE))
 		simple_lmk_reclaim_needed();
 
 	/*
