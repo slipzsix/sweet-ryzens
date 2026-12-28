@@ -44,8 +44,17 @@ unsigned int __read_mostly sched_credit_cap_us		= 4000;
 
 static u32 bore_reciprocal_lut[BURST_CACHE_SAMPLE_LIMIT + 1];
 
+/*
+ * Keep the extended-priority range, but stop at prio 44 (weight 4)
+ * instead of 46 (weight 3). Prio 44 gives the most heavily penalised
+ * tasks a third more CPU share than upstream 7.0.6, restoring most of
+ * the foreground responsiveness while still letting background work
+ * make progress and release memory sooner. Capping at prio 43
+ * (weight 6) reduced memory pressure slightly more, but cost too much
+ * responsiveness.
+ */
 #ifdef CONFIG_64BIT
-#define BORE_PRIO_EXT 7
+#define BORE_PRIO_EXT 5
 #else
 #define BORE_PRIO_EXT 0
 #endif
