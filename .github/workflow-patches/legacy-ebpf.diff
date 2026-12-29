@@ -1,0 +1,47 @@
+Adapted from 199abb8afedefb0a983989604575b87aa58ba2ed
+("syscall: avoid spoof for legacy ebpf") for the configurable fake uname
+implementation. The LEGACY variant still disables the BPF uname override
+when legacy eBPF is used, while keeping the SUSFS uname spoof hook intact.
+
+diff --git a/init/main.c b/init/main.c
+index 798757587c9d..85dfe2a5eb3f 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -106,6 +106,16 @@ static int kernel_init(void *);
+ extern void init_IRQ(void);
+ extern void radix_tree_init(void);
+ 
++bool is_legacy_ebpf = true;
++EXPORT_SYMBOL(is_legacy_ebpf);
++
++static int __init read_is_legacy_ebpf(char *s)
++{
++	strtobool(s, &is_legacy_ebpf);
++	return 1;
++}
++__setup("init.is_legacy_ebpf=", read_is_legacy_ebpf);
++
+ /*
+  * Debug helper: via this flag we know that we are in 'early bootup code'
+  * where only the boot processor is running with IRQ disabled.  This means
+diff --git a/kernel/sys.c b/kernel/sys.c
+index 5845039a9c9c..eadfc8aa93f3 100644
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -1199,6 +1199,7 @@ static int override_release(char __user *release, size_t len)
+ extern struct static_key_false susfs_is_uname_spoof_buffer_set;
+ extern void susfs_spoof_uname(struct new_utsname* tmp);
+ #endif
++extern bool is_legacy_ebpf;
+ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
+ {
+ 	struct new_utsname tmp;
+@@ -1210,6 +1211,8 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
+ 		susfs_spoof_uname(&tmp);
+ #endif
+ #ifndef CONFIG_FAKE_UNAME_NONE
++	if (is_legacy_ebpf)
++		goto skip_spoof;
+ 	if (!!current_uid().val)
+ 		goto skip_spoof;
+ #define is_comm(str) ({								\
