@@ -981,9 +981,7 @@ static int ln8000_charger_get_property(struct power_supply *psy,
         }
         break;
     case POWER_SUPPLY_PROP_MODEL_NAME:
-
-        val->strval = "bq2597x-standalone";
-
+        val->strval = "ln8000";
         break;
     default:
         return -EINVAL;
@@ -1572,7 +1570,7 @@ static int ln8000_psy_register(struct ln8000_info *info)
     info->psy_cfg.drv_data = info;
     info->psy_cfg.of_node  = info->client->dev.of_node;
 
-    info->psy_desc.name 		= "bq2597x-standalone";
+    info->psy_desc.name 		= "ln8000";
 
     info->psy_desc.type 		= POWER_SUPPLY_TYPE_MAINS;
     info->psy_desc.properties	= ln8000_charger_props;

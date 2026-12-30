@@ -1232,6 +1232,8 @@ static int pl_fv_vote_callback(struct votable *votable, void *data,
 		return 0;
 
 	cp_psy = power_supply_get_by_name("bq2597x-standalone");
+	if (!cp_psy)
+		cp_psy = power_supply_get_by_name("ln8000");
 	if (cp_psy) {
 		rc = power_supply_get_property(cp_psy,
 				POWER_SUPPLY_PROP_CHARGING_ENABLED, &pval);

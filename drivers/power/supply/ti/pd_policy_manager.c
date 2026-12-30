@@ -337,43 +337,66 @@ static int usbpd_set_new_fcc_voter(struct usbpd_pm *pdpm)
 }
 */
 
+static void usbpd_check_ln8000_chg(struct usbpd_pm *pdpm)
+{
+	union power_supply_propval val;
+	int rc;
+
+	if (!pdpm->cp_psy) {
+		ln8000_is_valid = false;
+		return;
+	}
+
+	rc = power_supply_get_property(pdpm->cp_psy,
+				POWER_SUPPLY_PROP_MODEL_NAME, &val);
+	if (rc < 0) {
+		pr_err("Failed getting charger IC name, rc=%d\n", rc);
+		ln8000_is_valid = false;
+		return;
+	}
+
+	ln8000_is_valid = (strcmp(val.strval, "ln8000") == 0);
+	pr_info("Detected %s charge pump\n",
+		ln8000_is_valid ? "LN8000" : "BQ2597x");
+}
+
 static void usbpd_check_cp_psy(struct usbpd_pm *pdpm)
 {
+	const char *cp_psy_names[] = {
+		"bq2597x-master",
+		"bq2597x-standalone",
+		"ln8000",
+		NULL
+	};
+	int retries = 3;
+	int i;
 
-    const char *cp_psy_names[] = {
-        "bq2597x-master",
-        "bq2597x-standalone",
-        "ln8000",
-        NULL
-    };
-    int retries = 3;
-    int i;
+	if (pdpm->cp_psy) {
+		pr_info("cp_psy already set: %s\n", pdpm->cp_psy->desc->name);
+		return;
+	}
 
-    if (pdpm->cp_psy) {
-        pr_info("cp_psy already set: %s\n", pdpm->cp_psy->desc->name);
-        return;
-    }
+	while (retries--) {
+		for (i = 0; cp_psy_names[i]; i++) {
+			pr_info("Searching for cp_psy: %s\n", cp_psy_names[i]);
+			pdpm->cp_psy = power_supply_get_by_name(cp_psy_names[i]);
+			if (pdpm->cp_psy) {
+				pr_info("Found cp_psy: %s\n", cp_psy_names[i]);
+				usbpd_check_ln8000_chg(pdpm);
+				return;
+			}
+		}
 
-    while (retries--) {
-        for (i = 0; cp_psy_names[i]; i++) {
-            pr_info("Searching for cp_psy: %s\n", cp_psy_names[i]);
-            pdpm->cp_psy = power_supply_get_by_name(cp_psy_names[i]);
-            if (pdpm->cp_psy) {
-                pr_info("Found cp_psy: %s\n", cp_psy_names[i]);
-                return;
-            }
-        }
+		if (!pdpm->cp_psy) {
+			pr_info("cp_psy not found, retrying... (%d retries left)\n", retries);
+			msleep(100);
+		}
+	}
 
-        if (!pdpm->cp_psy) {
-            pr_info("cp_psy not found, retrying... (%d retries left)\n", retries);
-            msleep(100);
-        }
-    }
-
-    if (!pdpm->cp_psy) {
-        pr_err("cp_psy not found after retries\n");
-    }
-
+	if (!pdpm->cp_psy) {
+		ln8000_is_valid = false;
+		pr_err("cp_psy not found after retries\n");
+	}
 }
 
 static void usbpd_check_cp_sec_psy(struct usbpd_pm *pdpm)
