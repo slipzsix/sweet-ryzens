@@ -5438,14 +5438,22 @@ static bool shrink_node(pg_data_t *pgdat, struct scan_control *sc)
 
 	/*
 	 * Let reclaim swap anonymous pages out to zram while swap space is
-	 * still available; only wake Simple LMK once free swap drops below
-	 * a 256 MiB reserve so it acts before zram is completely full and
-	 * reclaim starts thrashing. Without a configured swap device
-	 * get_nr_swap_pages() is zero, preserving the previous behavior.
+	 * still available; wake Simple LMK once free swap drops below a
+	 * 384 MiB reserve so it acts before zram is completely full and
+	 * reclaim starts thrashing.
+	 *
+	 * Do not wait for reclaim priority to drop: kswapd and direct
+	 * reclaim can keep making progress at high priority by swapping
+	 * pages into zram, so the old priority gate delayed LMK until the
+	 * device was already thrashing. For systems without a configured
+	 * swap device keep the previous priority-gated behavior.
 	 */
-	if (sc->priority < DEF_PRIORITY / 2 &&
-	    get_nr_swap_pages() < (256UL * SZ_1M / PAGE_SIZE))
+	if (total_swap_pages > 0) {
+		if (get_nr_swap_pages() < (384UL * SZ_1M / PAGE_SIZE))
+			simple_lmk_reclaim_needed();
+	} else if (sc->priority < DEF_PRIORITY / 2) {
 		simple_lmk_reclaim_needed();
+	}
 
 	/*
 	 * Kswapd gives up on balancing particular nodes after too
