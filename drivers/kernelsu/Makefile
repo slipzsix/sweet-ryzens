@@ -12,18 +12,18 @@ MDIR := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 $(info -- KDIR: $(KDIR))
 $(info -- MDIR: $(MDIR))
 
-# compliant to last upstream kernel change as of a142d89
-KSU_VERSION := 32777
+# compliant to last upstream kernel change as of 0225fe2
+KSU_VERSION := 32790
 KSU_VERSION_TAG := v3.3.2
 KSU_VERSION_FULL := $(KSU_VERSION_TAG)-$(KSU_VERSION)
 
-KSU_KSUN_OFFSET := 991
-KSU_BKSU_OFFSET := 2574
-KSU_FINASU_OFFSET := 671
+KSU_KSUN_OFFSET := 1018
+KSU_BKSU_OFFSET := 2576
+KSU_FINASU_OFFSET := 703
 
-# KernelSU-Next (rifsxd/KernelSU-Next v3.4.2)
+# KernelSU-Next (rifsxd/KernelSU-Next v3.5.0)
 KSU_KSUN_VERSION := $(shell echo $$(($(KSU_VERSION) + $(KSU_KSUN_OFFSET))))
-KSU_KSUN_TAG := v3.4.2
+KSU_KSUN_TAG := v3.5.0
 KSU_KSUN_VERSION_FULL := $(KSU_KSUN_TAG)-$(KSU_KSUN_VERSION)
 
 # BakaSU / ReSukiSU (Baka-SU/BakaSU v1.0.0)
@@ -31,9 +31,9 @@ KSU_BKSU_VERSION := $(shell echo $$(($(KSU_VERSION) + $(KSU_BKSU_OFFSET))))
 KSU_BKSU_TAG := v1.0.0
 KSU_BKSU_VERSION_FULL := $(KSU_BKSU_TAG)-$(KSU_BKSU_VERSION)@BakaSU
 
-# FinaSU (LyraVoid/FinaSU v2.1.1)
+# FinaSU (LyraVoid/FinaSU v2.3.0)
 KSU_FINASU_VERSION := $(shell echo $$(($(KSU_VERSION) + $(KSU_FINASU_OFFSET))))
-KSU_FINASU_TAG := v2.1.1
+KSU_FINASU_TAG := v2.3.0
 KSU_FINASU_VERSION_FULL := $(KSU_FINASU_TAG)-$(KSU_FINASU_VERSION)
 
 CFLAGS_ksu.o += -DKSU_VERSION=$(KSU_VERSION) \

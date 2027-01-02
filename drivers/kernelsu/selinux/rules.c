@@ -87,6 +87,10 @@ static noinline u32 ksym_get_latest_granting_inc(void)
 
 #endif // < 5.10
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+static DEFINE_MUTEX(ksu_sepolicy_update_mutex);
+#endif
+
 static int apply_kernelsu_rules_fn(void *ptr)
 {
 	struct policydb *db = (struct policydb *)ptr;
@@ -171,6 +175,11 @@ static int apply_kernelsu_rules_fn(void *ptr)
 	ksu_allow(db, "domain", KERNEL_SU_DOMAIN, "unix_stream_socket", "getopt");
 	ksu_allow(db, "domain", KERNEL_SU_DOMAIN, "unix_stream_socket", "getattr");
 
+#ifdef CONFIG_KSU_SUSFS
+	// Allow umount in zygote process without installing zygisk
+	ksu_allow(db, "zygote", "labeledfs", "filesystem", "unmount");
+#endif
+
 	return 0;
 }
 
@@ -195,6 +204,11 @@ void apply_kernelsu_rules()
 
 	apply_kernelsu_rules_fn((void *)db);
 
+	if (ksu_update_sepolicy_len(db, &old_pol->policydb)) {
+		ksu_destroy_sepolicy(pol);
+		goto out_unlock;
+	}
+
 	pol->latest_granting = old_pol->latest_granting + 1;
 	rcu_assign_pointer(selinux_state.policy, pol);
 	synchronize_rcu();
@@ -205,6 +219,7 @@ out_unlock:
 	mutex_unlock(&selinux_state.policy_mutex);
 #else
 
+	mutex_lock(&ksu_sepolicy_update_mutex);
 	db = get_policydb();
 
 	rwlock_t *lock = get_policy_rwlock();
@@ -234,12 +249,12 @@ do_stop_machine:
 	stop_machine(apply_kernelsu_rules_fn, (void *)db, NULL);
 
 out_flush:
+	ksu_sync_sepolicy_len(db);
 	smp_mb();
 	reset_avc_cache(get_latest_granting_inc());
+	mutex_unlock(&ksu_sepolicy_update_mutex);
 #endif
 #ifdef CONFIG_KSU_SUSFS
-    // Allow umount in zygote process without installing zygisk
-    ksu_allow(db, "zygote", "labeledfs", "filesystem", "unmount");
     susfs_set_priv_app_sid();
     susfs_set_init_sid();
     susfs_set_ksu_sid();
@@ -599,6 +614,10 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 		cmd_index++;
 	}
 
+	ret = ksu_update_sepolicy_len(db, &old_pol->policydb);
+	if (ret)
+		goto out_drop_new_policy;
+
 	pol->latest_granting = old_pol->latest_granting + 1;
 	rcu_assign_pointer(selinux_state.policy, pol);
 	synchronize_rcu();
@@ -714,6 +733,8 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 	ctx.ctx_payload = (void *)payload;
 	ctx.ctx_data_len = (u64)data_len;
 
+	mutex_lock(&ksu_sepolicy_update_mutex);
+
 	// HACK: lock is held with preempt enabled!
 	rwlock_t *lock = get_policy_rwlock();
 	if (!lock)
@@ -734,12 +755,16 @@ do_stop_machine:
 	ret = stop_machine(handle_sepolicy_fn, (void *)&ctx, NULL);
 
 out_done:
-	if (ret)
+	ksu_sync_sepolicy_len(get_policydb());
+	if (ret) {
+		mutex_unlock(&ksu_sepolicy_update_mutex);
 		goto out_free;
+	}
 
 	smp_mb();
 	reset_avc_cache(get_latest_granting_inc());
 	ret = success_cmd_count;
+	mutex_unlock(&ksu_sepolicy_update_mutex);
 
 out_free:
 	kvfree(payload);

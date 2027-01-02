@@ -86,6 +86,16 @@ static bool add_typeattribute(struct policydb *db, const char *type, const char 
 
 #define avtab_for_each(avtab, cur) ksu_hash_for_each(avtab.htable, avtab.nslot, cur)
 
+static inline void ksu_policy_len_add(struct policydb *db, size_t len)
+{
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+	db->len += len;
+#else
+	(void)db;
+	(void)len;
+#endif
+}
+
 static struct avtab_node *get_avtab_node(struct policydb *db,
 					 struct avtab_key *key,
 					 struct avtab_extended_perms *xperms)
@@ -128,13 +138,15 @@ static struct avtab_node *get_avtab_node(struct policydb *db,
 		if (!node)
 			return NULL;
 
-		// extra size: add_type() can grow policy without updating db->len
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+		// Keep a conservative upper bound while the live policy is mutated.
 		int grow_size = sizeof(struct avtab_key);
 		grow_size += sizeof(struct avtab_datum);
 		if (key->specified & AVTAB_XPERMS) {
 			grow_size += sizeof(avdatum.u.xperms->specified) + sizeof(avdatum.u.xperms->driver) + sizeof(avdatum.u.xperms->perms.p);
 		}
-		db->len += grow_size;
+		ksu_policy_len_add(db, grow_size);
+#endif
 	}
 
 	return node;
@@ -185,8 +197,6 @@ static bool remove_avtab_node(struct policydb *db, struct avtab_node *node)
 {
 	int i;
 	int ret;
-	// https://github.com/torvalds/linux/blob/v6.1/security/selinux/ss/avtab.c#L619
-	int shrink_size = sizeof(node->key.source_type) + sizeof(node->key.target_type) + sizeof(node->key.target_class) + sizeof(node->key.specified);
 	struct avtab removed = {};
 	struct avtab_node *n;
 	struct avtab_node *prev;
@@ -209,21 +219,10 @@ static bool remove_avtab_node(struct policydb *db, struct avtab_node *node)
 			if (db->te_avtab.nel > 0)
 				db->te_avtab.nel--;
 
-			if ((n->key.specified & AVTAB_XPERMS) && n->datum.u.xperms) {
-				shrink_size += sizeof(u8) + sizeof(u8) + sizeof(u32) * ARRAY_SIZE(n->datum.u.xperms->perms.p);
-			}
-			if (n->key.specified & AVTAB_XPERMS)
-				// specified and driver are u8, perms.p holds 8 u32s
-				shrink_size += sizeof(n->datum.u.xperms->specified) + sizeof(n->datum.u.xperms->driver) + sizeof(n->datum.u.xperms->perms.p);
-			else 
-				// data is u32
-				shrink_size += sizeof(n->datum.u.data);
 			n->next = NULL;
 			avtab_set_slot(&removed, 0, n);
 			removed.nel = 1;
 			avtab_destroy(&removed);
-			if (db->len >= shrink_size)
-				db->len -= shrink_size;
 			return true;
 		}
 	}
@@ -657,6 +656,7 @@ static bool add_filename_trans(struct policydb *db, const char *s, const char *t
 			pr_err("add_filename_trans: hashtab_insert failed: %d\n", rc);
 			goto free_name;
 		}
+		ksu_policy_len_add(db, sizeof(u32) * 5 + strlen(o));
 	}
 
 	db->compat_filename_trans_count++;
@@ -693,6 +693,7 @@ static bool add_filename_trans(struct policydb *db, const char *s, const char *t
 			pr_err("add_filename_trans: hashtab_insert failed: %d\n", rc);
 			goto free_name;
 		}
+		ksu_policy_len_add(db, sizeof(u32) * 5 + strlen(o));
 	}
 
 	return ebitmap_set_bit(&db->filename_trans_ttypes, src->value - 1, 1) == 0;
@@ -766,6 +767,10 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
 		pr_err("add_type: insert symtab failed.\n");
 		return false;
 	}
+
+	// type entry, new type_attr_map ebitmap and role type bitsets
+	ksu_policy_len_add(db, strlen(type_name) + 64 +
+				   (size_t)db->p_roles.nprim * sizeof(struct ebitmap));
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0) || defined(KSU_TYPE_VAL_TO_STRUCT)
 	struct ebitmap *new_type_attr_map_array =
@@ -1042,6 +1047,9 @@ static bool set_type_state(struct policydb *db, const char *type_name,
 		ksu_hashtab_for_each(db->p_types.table, node)
 		{
 			type = (struct type_datum *)(node->datum);
+			if (permissive &&
+			    !ebitmap_get_bit(&db->permissive_map, type->value))
+				ksu_policy_len_add(db, sizeof(struct ebitmap));
 			if (ebitmap_set_bit(&db->permissive_map, type->value,
 					    permissive))
 				pr_info("Could not set bit in permissive map\n");
@@ -1053,6 +1061,9 @@ static bool set_type_state(struct policydb *db, const char *type_name,
 			pr_info("type %s does not exist\n", type_name);
 			return false;
 		}
+		if (permissive &&
+		    !ebitmap_get_bit(&db->permissive_map, type->value))
+			ksu_policy_len_add(db, sizeof(struct ebitmap));
 		if (ebitmap_set_bit(&db->permissive_map, type->value,
 				    permissive)) {
 			pr_info("Could not set bit in permissive map\n");
@@ -1077,6 +1088,8 @@ static void add_typeattribute_raw(struct policydb *db, struct type_datum *type,
 	struct ebitmap *sattr =
 		flex_array_get(db->type_attr_map_array, type->value - 1);
 #endif
+	if (!ebitmap_get_bit(sattr, attr->value - 1))
+		ksu_policy_len_add(db, sizeof(struct ebitmap));
 	ebitmap_set_bit(sattr, attr->value - 1, 1);
 
 	struct hashtab_node *node;
@@ -1090,6 +1103,9 @@ static void add_typeattribute_raw(struct policydb *db, struct type_datum *type,
 				if (e->expr_type == CEXPR_NAMES &&
 				    ebitmap_get_bit(&e->type_names->types,
 						    attr->value - 1)) {
+					if (!ebitmap_get_bit(&e->names,
+							     type->value - 1))
+						ksu_policy_len_add(db, sizeof(struct ebitmap));
 					ebitmap_set_bit(&e->names,
 							type->value - 1, 1);
 				}
@@ -1232,6 +1248,44 @@ bool ksu_genfscon(struct policydb *db, const char *fs_name, const char *path,
 	return add_genfscon(db, fs_name, path, ctx);
 }
 
+static void *serialize_policydb(struct policydb *db, size_t *len)
+{
+	size_t capacity, prev_len = 0;
+
+	// Some device policy db seems not marking type itself in type_attr_map_array
+	// policydb_read() adds each type to its own attribute map, so db->len may be smaller
+	// preserve one ebitmap entry for this condition to avoid trigger -EINVAL
+	capacity = *len + (size_t)db->p_types.nprim * (sizeof(u32) + sizeof(u64));
+
+	for (;;) {
+		void *data = vmalloc(capacity);
+		struct policy_file fp = { .data = data, .len = capacity };
+		size_t written;
+		int ret;
+
+		if (!data) {
+			pr_err("alloc policy buffer len %zu\n", capacity);
+			return ERR_PTR(-ENOMEM);
+		}
+
+		ret = policydb_write(db, &fp);
+		written = capacity - fp.len;
+		if (!ret) {
+			*len = written;
+			return data;
+		}
+		kvfree(data);
+
+		// put_entry() returns -EINVAL on a short buffer. Stop if a larger buffer made no progress
+		if (ret != -EINVAL || written <= prev_len || capacity > SIZE_MAX / 2) {
+			pr_err("sepolicy: policydb_write: %d\n", ret);
+			return ERR_PTR(ret);
+		}
+		prev_len = written;
+		capacity *= 2;
+	}
+}
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
 #include "ss/avtab.h"
 #include "ss/constraint.h"
@@ -1246,35 +1300,35 @@ void ksu_destroy_sepolicy(struct selinux_policy *pol)
 	kfree(pol);
 }
 
+int ksu_update_sepolicy_len(struct policydb *db, const struct policydb *old_db)
+{
+	size_t len = db->len;
+	void *data;
+
+	// Estimate space for new rules so large batches usually fit on the first write
+	if (db->te_avtab.nel > old_db->te_avtab.nel)
+		len += (db->te_avtab.nel - old_db->te_avtab.nel) * (sizeof(struct avtab_key) + sizeof(struct avtab_datum));
+
+	data = serialize_policydb(db, &len);
+	if (IS_ERR(data))
+		return PTR_ERR(data);
+	db->len = len;
+	kvfree(data);
+	return 0;
+}
+
 struct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol)
 {
 	int ret;
-	size_t len;
+	size_t len = old_pol->policydb.len;
 	struct selinux_policy *new_pol;
 	void *data;
 	struct policy_file fp;
 
-	// Some device policy db seems not marking type itself in type_attr_map_array
-	// policydb_read() adds each type to its own attribute map, so old_pol->policydb.len may be smaller
-	// preserve one ebitmap entry for this condition to avoid trigger -EINVAL
-	len = old_pol->policydb.len + (size_t)old_pol->policydb.p_types.nprim * (sizeof(u32) + sizeof(u64));
+	data = serialize_policydb(&old_pol->policydb, &len);
+	if (IS_ERR(data))
+		return ERR_CAST(data);
 
-	data = vmalloc(len);
-	if (!data) {
-		pr_err("alloc policy buffer len %zu\n", len);
-		ret = -ENOMEM;
-		goto out_free_data;
-	}
-
-	fp.data = data;
-	fp.len = len;
-
-	ret = policydb_write(&old_pol->policydb, &fp);
-	if (ret) {
-		pr_err("sepolicy: policydb_write: %d\n", ret);
-		goto out_free_data;
-	}
-	len -= fp.len;
 	// https://android.googlesource.com/kernel/common/+/35a7845718734ae638b85b420534cb859498dab6%5E%21
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
 	// https://android-review.googlesource.com/c/kernel/common/+/3009995/11/security/selinux/ss/policydb.c
@@ -1328,5 +1382,19 @@ out_free_data:
 	kvfree(data);
 
 	return ERR_PTR(ret);
+}
+#endif
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+int ksu_sync_sepolicy_len(struct policydb *db)
+{
+	size_t len = READ_ONCE(db->len);
+	void *data = serialize_policydb(db, &len);
+
+	if (IS_ERR(data))
+		return PTR_ERR(data);
+	WRITE_ONCE(db->len, len);
+	kvfree(data);
+	return 0;
 }
 #endif
