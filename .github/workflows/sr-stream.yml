@@ -101,18 +101,20 @@ jobs:
     - name: 📂 Apply patch for AOSP-NSU variant
       if: matrix.variant == 'AOSP-NSU'
       run: |
-            git config --global user.name "GitHub Actions Bot"
-            git config --global user.email "actions@github.com"
-            git fetch --no-tags --depth=2 origin 689d52a4d0bb9d23d595432990931c4f9ae3af0d
-            git revert --no-edit 689d52a4d0bb9d23d595432990931c4f9ae3af0d
+            sed -i -E '/^CONFIG_KSU(=|_)/d; /^# CONFIG_KSU_/d' arch/arm64/configs/vendor/sweet_defconfig
+            printf '\n# CONFIG_KSU is not set\n' >> arch/arm64/configs/vendor/sweet_defconfig
+            sed -i '\#source "drivers/kernelsu/Kconfig"#d' drivers/Kconfig
+            sed -i '\#obj-$(CONFIG_KSU) += kernelsu/#d' drivers/Makefile
+            sed -i '\#obj-$(CONFIG_KSU_SUSFS) += susfs.o#d' fs/Makefile
 
     - name: 📂 Apply patch for MIUI-NSU variant
       if: matrix.variant == 'MIUI-NSU'
       run: |
-            git config --global user.name "GitHub Actions Bot"
-            git config --global user.email "actions@github.com"
-            git fetch --no-tags --depth=2 origin 689d52a4d0bb9d23d595432990931c4f9ae3af0d
-            git revert --no-edit 689d52a4d0bb9d23d595432990931c4f9ae3af0d
+            sed -i -E '/^CONFIG_KSU(=|_)/d; /^# CONFIG_KSU_/d' arch/arm64/configs/vendor/sweet_defconfig
+            printf '\n# CONFIG_KSU is not set\n' >> arch/arm64/configs/vendor/sweet_defconfig
+            sed -i '\#source "drivers/kernelsu/Kconfig"#d' drivers/Kconfig
+            sed -i '\#obj-$(CONFIG_KSU) += kernelsu/#d' drivers/Makefile
+            sed -i '\#obj-$(CONFIG_KSU_SUSFS) += susfs.o#d' fs/Makefile
 
     - name: ♻️ Set Build Filename Prefix
       run: |
